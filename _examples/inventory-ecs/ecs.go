@@ -3,13 +3,51 @@ package main
 import (
 	"fmt"
 
+	"github.com/soypat/geometry/ms2"
 	"github.com/soypat/intrusive"
 )
+
+//go:generate go tool stringer -linecomment -output=stringers.go -type=Kind,Rarity
 
 // ECS is our entity component system: one flat array of entities, with containment
 // expressed as the tree between them.
 type ECS = intrusive.LAOT[Entity, Kind]
 type Ref = intrusive.LAOTRef[Entity, Kind]
+
+type Kind uint32
+
+const (
+	_             Kind = iota // The zero kind marks a free slot, so it can never name a live entity.
+	KindPlayer                // player
+	KindContainer             // container
+	KindItem                  // item
+)
+
+// Entity is the data an entity carries. The tree it sits in lives in the LAOT, not
+// here: nothing in this struct points at another entity.
+type Entity struct {
+	// ! Keep Entity fields flat! No pointers, maps or slices !
+	// That's the whole point of the LAOT data structure.
+	// Note the size of this Entity is 32 bytes. Thus each LAOT entry is 5*4 + Kind(4) + Entity(32) = 56 bytes.
+	// That means 2500 of these entities occupy 140kB of memory which is completely manageable on embedded systems like an RP2040!
+	// This is one of the several places where a LAOT really shines.
+
+	// Name is not a string to avoid pointers! Once a pointer is added the GC must scan the entire LAOT.
+	Name     [16]byte
+	Position ms2.Vec
+	Health   uint8
+	Rarity   Rarity
+	Quantity uint8 // 255 max item quantity.
+}
+
+func (ent Entity) stringname() string {
+	for i := range ent.Name {
+		if ent.Name[i] == 0 {
+			return string(ent.Name[:i])
+		}
+	}
+	return string(ent.Name[:])
+}
 
 // World owns the arena. It holds the LAOT in a named field rather than embedding
 // it, so no raw ref and no raw LAOT method reaches the rest of the program: the
@@ -31,7 +69,12 @@ func (w *World) NewItem(name string) Ent      { return w.spawn(KindItem, name) }
 // spawn creates a rootless entity. A full world yields the null Ent rather than
 // failing: see the note on [Ent].
 func (w *World) spawn(k Kind, name string) Ent {
-	return Ent{w.ecs.New(k).Set(Entity{Name: name, Quantity: 1})}
+	return Ent{w.ecs.New(k).Set(Entity{Name: entName(name), Quantity: 1})}
+}
+
+func entName(name string) (static [16]byte) {
+	copy(static[:], name)
+	return static
 }
 
 // Ent is a handle to an entity.
@@ -51,7 +94,7 @@ func (e Ent) Add(child Ent) {
 func (e Ent) IsNull() bool   { return e.ref.IsNull() }
 func (e Ent) IsValid() bool  { return e.ref.IsValid() }
 func (e Ent) Kind() Kind     { return e.ref.Kind() }
-func (e Ent) Name() string   { return e.ref.Value().Name }
+func (e Ent) Name() string   { return e.ref.Value().stringname() }
 func (e Ent) Qty() uint8     { return e.ref.Value().Quantity }
 func (e Ent) Rarity() Rarity { return e.ref.Value().Rarity }
 
@@ -138,7 +181,7 @@ func (e Ent) String() string {
 		return "[null]"
 	}
 	v := e.Data()
-	s := fmt.Sprintf("[%s] %s", e.Kind(), v.Rarity.Colorize(v.Name))
+	s := fmt.Sprintf("[%s] %s", e.Kind(), v.Rarity.Colorize(v.stringname()))
 	if v.Quantity > 1 {
 		s += fmt.Sprintf(" x%d", v.Quantity)
 	}
@@ -159,4 +202,52 @@ func (e Ent) dumpAt(depth int) {
 	for it := range e.Items {
 		it.dumpAt(depth + 1)
 	}
+}
+
+type Rarity uint8
+
+const (
+	RarityStock     Rarity = iota // stock
+	RarityCommon                  // common
+	RarityUncommon                // uncommon
+	RarityRare                    // rare
+	RarityEpic                    // epic
+	RarityLegendary               // legendary
+	RarityMythic                  // mythic
+)
+
+// ansiReset ends a color run. Anything opened by [Rarity.ColorANSICode] must be
+// closed with it, or the color bleeds into the rest of the terminal.
+const ansiReset = "\x1b[0m"
+
+func (q Rarity) ColorANSICode() (cc string) {
+	switch q {
+	case RarityStock:
+		cc = "" // no coloring
+	case RarityCommon:
+		cc = "\x1b[90m" // grey.
+	case RarityUncommon:
+		cc = "\x1b[32m" // green
+	case RarityRare:
+		cc = "\x1b[34m" // blue
+	case RarityEpic:
+		cc = "\x1b[35m" // purple
+	case RarityLegendary:
+		cc = "\x1b[38;5;208m" // orange
+	case RarityMythic:
+		cc = "\x1b[38;5;220m" // gold
+	default:
+		cc = "\x1b[31m" // unknown, set as red. clearly expose bugs.
+	}
+	return cc
+}
+
+// Colorize wraps s in the rarity's color. Stock rarity is left alone, so plain
+// entities emit no escape codes at all.
+func (q Rarity) Colorize(s string) string {
+	cc := q.ColorANSICode()
+	if cc == "" {
+		return s
+	}
+	return cc + s + ansiReset
 }

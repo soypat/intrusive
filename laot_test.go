@@ -655,6 +655,96 @@ func TestZeroValueRef(t *testing.T) {
 	}
 }
 
+// TestAll covers the linear iterators: they ignore the tree and sweep the array in
+// slot order, which is the access pattern a flat array is for.
+func TestAll(t *testing.T) {
+	laot := new(testLAOT)
+	laot.Reset(8)
+
+	var none []string
+	for r := range laot.All {
+		none = append(none, *r.Value())
+	}
+	if len(none) != 0 {
+		t.Errorf("All over an empty LAOT yielded %v", none)
+	}
+
+	// A tree, so that slot order and tree order genuinely differ.
+	p := mk(t, laot, "p")
+	c := p.NewChild(kindNode)
+	*c.Value() = "c"
+	g := c.NewChild(kindNode)
+	*g.Value() = "g"
+	mk(t, laot, "orphan") // Reachable from no tree at all.
+
+	// All sees every live thing regardless of where it sits, orphans included.
+	var got []string
+	for r := range laot.All {
+		got = append(got, *r.Value())
+	}
+	if want := []string{"p", "c", "g", "orphan"}; !slices.Equal(got, want) {
+		t.Errorf("All = %v, want %v (slot order)", got, want)
+	}
+
+	// Freed slots are skipped, and the sweep survives holes in the middle.
+	c.Delete() // Takes g with it.
+	got = got[:0]
+	for r := range laot.All {
+		got = append(got, *r.Value())
+	}
+	if want := []string{"p", "orphan"}; !slices.Equal(got, want) {
+		t.Errorf("All after a delete = %v, want %v", got, want)
+	}
+	ck(t, laot)
+
+	// Early break.
+	n := 0
+	for range laot.All {
+		n++
+		break
+	}
+	if n != 1 {
+		t.Errorf("All ignored an early break: visited %d", n)
+	}
+
+	// The body may delete what it is handed.
+	for r := range laot.All {
+		r.Delete()
+	}
+	ck(t, laot)
+	if laot.Len() != 0 {
+		t.Errorf("Len=%d after deleting during All, want 0", laot.Len())
+	}
+}
+
+func TestAllOfKind(t *testing.T) {
+	const kindOther kind = 2
+	laot := new(testLAOT)
+	laot.Reset(8)
+	*laot.New(kindNode).Value() = "a"
+	*laot.New(kindOther).Value() = "x"
+	*laot.New(kindNode).Value() = "b"
+
+	var nodes, others []string
+	for r := range laot.AllOfKind(kindNode) {
+		nodes = append(nodes, *r.Value())
+	}
+	for r := range laot.AllOfKind(kindOther) {
+		others = append(others, *r.Value())
+	}
+	if want := []string{"a", "b"}; !slices.Equal(nodes, want) {
+		t.Errorf("AllOfKind(kindNode) = %v, want %v", nodes, want)
+	}
+	if want := []string{"x"}; !slices.Equal(others, want) {
+		t.Errorf("AllOfKind(kindOther) = %v, want %v", others, want)
+	}
+	// The zero kind marks free slots, so it names nothing live.
+	for range laot.AllOfKind(kindNone) {
+		t.Error("AllOfKind(zero) should yield nothing: the zero kind marks free slots")
+	}
+	ck(t, laot)
+}
+
 func TestReset(t *testing.T) {
 	laot := new(testLAOT)
 	laot.Reset(8)

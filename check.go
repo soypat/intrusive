@@ -42,40 +42,40 @@ func (laot *LAOT[T, K]) Check() error {
 
 		// A live thing is never outside a ring: solitary is a ring of one, so a
 		// zero sibling link is corruption by definition.
-		if t.NextSibling == 0 || t.PrevSibling == 0 {
-			return fmt.Errorf("thing %d: zero sibling link (Next=%d Prev=%d); live things are always in a ring", i, t.NextSibling, t.PrevSibling)
+		if t.nextSibling == 0 || t.prevSibling == 0 {
+			return fmt.Errorf("thing %d: zero sibling link (Next=%d Prev=%d); live things are always in a ring", i, t.nextSibling, t.prevSibling)
 		}
-		if !inRange(t.NextSibling) || !inRange(t.PrevSibling) || !inRange(t.Parent) || !inRange(t.FirstChild) {
-			return fmt.Errorf("thing %d: link out of range (Parent=%d Next=%d Prev=%d FirstChild=%d, high=%d)", i, t.Parent, t.NextSibling, t.PrevSibling, t.FirstChild, high)
+		if !inRange(t.nextSibling) || !inRange(t.prevSibling) || !inRange(t.parent) || !inRange(t.firstChild) {
+			return fmt.Errorf("thing %d: link out of range (Parent=%d Next=%d Prev=%d FirstChild=%d, high=%d)", i, t.parent, t.nextSibling, t.prevSibling, t.firstChild, high)
 		}
 		// No live thing may link into a freed slot: that is a use after free.
 		for _, l := range [...]struct {
 			name string
 			idx  thingidx
-		}{{"Parent", t.Parent}, {"NextSibling", t.NextSibling}, {"PrevSibling", t.PrevSibling}, {"FirstChild", t.FirstChild}} {
+		}{{"Parent", t.parent}, {"NextSibling", t.nextSibling}, {"PrevSibling", t.prevSibling}, {"FirstChild", t.firstChild}} {
 			if l.idx != 0 && !laot.alive(l.idx) {
 				return fmt.Errorf("thing %d: %s links to freed slot %d", i, l.name, l.idx)
 			}
 		}
 		// The ring is doubly linked, so both halves of every link must agree.
-		if laot.thing(t.NextSibling).PrevSibling != i {
-			return fmt.Errorf("thing %d: half-link, Next=%d but %d.Prev=%d", i, t.NextSibling, t.NextSibling, laot.thing(t.NextSibling).PrevSibling)
+		if laot.thing(t.nextSibling).prevSibling != i {
+			return fmt.Errorf("thing %d: half-link, Next=%d but %d.Prev=%d", i, t.nextSibling, t.nextSibling, laot.thing(t.nextSibling).prevSibling)
 		}
-		if laot.thing(t.PrevSibling).NextSibling != i {
-			return fmt.Errorf("thing %d: half-link, Prev=%d but %d.Next=%d", i, t.PrevSibling, t.PrevSibling, laot.thing(t.PrevSibling).NextSibling)
+		if laot.thing(t.prevSibling).nextSibling != i {
+			return fmt.Errorf("thing %d: half-link, Prev=%d but %d.Next=%d", i, t.prevSibling, t.prevSibling, laot.thing(t.prevSibling).nextSibling)
 		}
 		// A ring's members all share one parent. This is the invariant that
 		// detach-single adoption exists to preserve.
-		if pn := laot.thing(t.NextSibling).Parent; pn != t.Parent {
-			return fmt.Errorf("thing %d: ring disagrees on parent, self.Parent=%d but sibling %d.Parent=%d", i, t.Parent, t.NextSibling, pn)
+		if pn := laot.thing(t.nextSibling).parent; pn != t.parent {
+			return fmt.Errorf("thing %d: ring disagrees on parent, self.Parent=%d but sibling %d.Parent=%d", i, t.parent, t.nextSibling, pn)
 		}
-		if t.FirstChild != 0 && laot.thing(t.FirstChild).Parent != i {
-			return fmt.Errorf("thing %d: FirstChild=%d but that thing's Parent=%d", i, t.FirstChild, laot.thing(t.FirstChild).Parent)
+		if t.firstChild != 0 && laot.thing(t.firstChild).parent != i {
+			return fmt.Errorf("thing %d: FirstChild=%d but that thing's Parent=%d", i, t.firstChild, laot.thing(t.firstChild).parent)
 		}
 		// Parent chains terminate. If one does not, the tree has become a graph
 		// and every walk in this package runs forever.
 		steps := 0
-		for a := t.Parent; a != 0; a = laot.thing(a).Parent {
+		for a := t.parent; a != 0; a = laot.thing(a).parent {
 			if steps++; steps > int(high) {
 				return fmt.Errorf("thing %d: parent chain does not terminate (cycle)", i)
 			}
@@ -88,7 +88,7 @@ func (laot *LAOT[T, K]) Check() error {
 		if !laot.alive(i) {
 			continue
 		}
-		first := laot.thing(i).FirstChild
+		first := laot.thing(i).firstChild
 		if first == 0 {
 			continue
 		}
@@ -101,10 +101,10 @@ func (laot *LAOT[T, K]) Check() error {
 				return fmt.Errorf("thing %d is in the child ring of both %d and %d", c, childOf[c], i)
 			}
 			childOf[c] = i
-			if laot.thing(c).Parent != i {
-				return fmt.Errorf("thing %d is in %d's child ring but its Parent=%d", c, i, laot.thing(c).Parent)
+			if laot.thing(c).parent != i {
+				return fmt.Errorf("thing %d is in %d's child ring but its Parent=%d", c, i, laot.thing(c).parent)
 			}
-			c = laot.thing(c).NextSibling
+			c = laot.thing(c).nextSibling
 			if c == first {
 				break
 			}
@@ -114,7 +114,7 @@ func (laot *LAOT[T, K]) Check() error {
 		if !laot.alive(i) {
 			continue
 		}
-		if p := laot.thing(i).Parent; childOf[i] != p {
+		if p := laot.thing(i).parent; childOf[i] != p {
 			if p == 0 {
 				return fmt.Errorf("thing %d has no parent but sits in %d's child ring", i, childOf[i])
 			}
@@ -137,7 +137,7 @@ func (laot *LAOT[T, K]) Check() error {
 		}
 		seen[f] = true
 		nfree++
-		f = laot.thing(f).NextSibling
+		f = laot.thing(f).nextSibling
 	}
 	// Slots past the high water mark have never been handed out in this life, and
 	// reset declines to clear them on exactly that basis. Check the whole capacity

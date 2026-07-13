@@ -33,7 +33,10 @@
 // naming whatever thing lands in its slot next.
 package intrusive
 
-import "slices"
+import (
+	"slices"
+	"unsafe"
+)
 
 // thingidx indexes into [LAOT.arrthings]. Zero is the null sink, never a live thing.
 type thingidx = uint32
@@ -60,21 +63,24 @@ type thing[T any, K comparable] struct {
 	// gen is bumped every time the slot is freed, so a handle to a recycled
 	// slot can be told apart from a handle to the thing living there now.
 	gen uint32
+
+	parent thingidx
+	// nextSibling doubles as the freelist link while the slot is free.
+	nextSibling thingidx
+	prevSibling thingidx
+	// firstChild heads a circular ring. The last child is
+	// thing(firstChild).PrevSibling, so no LastChild field is stored: it would
+	// be derived state that could disagree with the ring.
+	firstChild thingidx
 	// kind is the zero value of K if and only if the slot is free. This is the
 	// single source of truth for liveness, and it is what makes a double free
 	// detectable before it can splice the freelist into a cycle.
 	kind K
-	v    T
-
-	Parent thingidx
-	// NextSibling doubles as the freelist link while the slot is free.
-	NextSibling thingidx
-	PrevSibling thingidx
-	// FirstChild heads a circular ring. The last child is
-	// thing(FirstChild).PrevSibling, so no LastChild field is stored: it would
-	// be derived state that could disagree with the ring.
-	FirstChild thingidx
+	V    T
 }
+
+// Kind exported for users of [LAOT.RawArray]. Setting Kind=0 is unsafe so only provide getter.
+func (thing *thing[T, K]) Kind() K { return thing.kind }
 
 // Reset discards every thing and resizes the LAOT to hold up to maxThings live
 // things at once. Handles taken before the call are all stale afterwards.
@@ -83,6 +89,13 @@ func (laot *LAOT[T, K]) Reset(maxThings int) { laot.reset(maxThings) }
 // Clear discards every thing but keeps the capacity, so reusing a LAOT costs no
 // allocation. Handles taken before the call are all stale afterwards.
 func (laot *LAOT[T, K]) Clear() { laot.reset(laot.Cap()) }
+
+// SizePerItem returns the size of each individual item.
+//
+//	laot.SizePerItem() * laot.Cap() // Total memory used by LAOT.
+func (laot *LAOT[T, K]) SizePerItem() int {
+	return int(unsafe.Sizeof(laot.zerothing(0)))
+}
 
 func (laot *LAOT[T, K]) zerothing(gen uint32) thing[T, K] {
 	return thing[T, K]{gen: gen}
@@ -143,6 +156,51 @@ func (laot *LAOT[T, K]) New(k K) LAOTRef[T, K] {
 		return laot.null()
 	}
 	return laot.Ref(laot.alloc(k))
+}
+
+// RawArray exported for users who need access to raw data for performance reasons.
+// Match indices to a item in returned array to the LAOT directly with [LAOT.Ref] and back with [LAOTRef.Idx].
+func (laot *LAOT[T, K]) RawArray() []thing[T, K] {
+	return laot.arrthings
+}
+
+// All implements [iter.Seq] over every live thing, in slot order, ignoring the
+// tree entirely.
+//
+// This is the access pattern a flat array exists for. It is a sequential sweep, so
+// the hardware prefetcher works and it runs several times faster per thing than
+// walking the tree does -- a tree walk chases a chain of dependent loads, and an
+// index chain is no cheaper to chase than a pointer chain. Reach for this whenever
+// the job is "touch everything" rather than "descend from here".
+//
+// The body may [LAOTRef.Delete] the thing it was handed. It may not rely on things
+// created during the iteration being visited; they may land in a recycled slot
+// already behind the cursor.
+func (laot *LAOT[T, K]) All(yield func(LAOTRef[T, K]) bool) {
+	if laot == nil {
+		return
+	}
+	for i := thingidx(1); i <= laot.lastAssignedSlot; i++ {
+		if laot.alive(i) && !yield(laot.Ref(i)) {
+			return
+		}
+	}
+}
+
+// AllOfKind implements [iter.Seq] over every live thing of kind k, in slot order.
+// It is [LAOT.All] with a filter, and carries the same caveats.
+func (laot *LAOT[T, K]) AllOfKind(k K) func(yield func(LAOTRef[T, K]) bool) {
+	return func(yield func(LAOTRef[T, K]) bool) {
+		var zerok K
+		if laot == nil || k == zerok {
+			return // The zero kind marks free slots, so it names nothing live.
+		}
+		for i := thingidx(1); i <= laot.lastAssignedSlot; i++ {
+			if laot.arrthings[i].kind == k && !yield(laot.Ref(i)) {
+				return
+			}
+		}
+	}
 }
 
 // Ref returns a handle to idx, tagged with the generation currently living
@@ -210,7 +268,7 @@ func (laot *LAOT[T, K]) alloc(k K) thingidx {
 	switch {
 	case laot.freeHead != 0:
 		i = laot.freeHead
-		laot.freeHead = laot.thing(i).NextSibling
+		laot.freeHead = laot.thing(i).nextSibling
 	case int(laot.lastAssignedSlot)+1 < len(laot.arrthings):
 		laot.lastAssignedSlot++
 		i = laot.lastAssignedSlot
@@ -219,7 +277,7 @@ func (laot *LAOT[T, K]) alloc(k K) thingidx {
 	}
 	t := laot.thing(i)
 	gen := t.gen // Survives the reuse; that is what makes old handles detectably stale.
-	*t = thing[T, K]{gen: gen, kind: k, NextSibling: i, PrevSibling: i}
+	*t = thing[T, K]{gen: gen, kind: k, nextSibling: i, prevSibling: i}
 	laot.nlive++
 	return i
 }
@@ -236,7 +294,7 @@ func (laot *LAOT[T, K]) free(i thingidx) {
 		return // Already free. Without this, a double free splices the freelist into a cycle.
 	}
 	*t = laot.zerothing(t.gen + 1)
-	t.NextSibling = laot.freeHead
+	t.nextSibling = laot.freeHead
 	laot.freeHead = i
 	laot.nlive--
 }
@@ -249,52 +307,52 @@ func (laot *LAOT[T, K]) free(i thingidx) {
 // writes to the sink, which is harmless by contract.
 func (laot *LAOT[T, K]) unlink(i thingidx) {
 	t := laot.thing(i)
-	prev, next := t.PrevSibling, t.NextSibling
-	laot.thing(prev).NextSibling = next
-	laot.thing(next).PrevSibling = prev
+	prev, next := t.prevSibling, t.nextSibling
+	laot.thing(prev).nextSibling = next
+	laot.thing(next).prevSibling = prev
 
-	p := laot.thing(t.Parent)
-	if p.FirstChild == i {
+	p := laot.thing(t.parent)
+	if p.firstChild == i {
 		if next == i {
-			p.FirstChild = 0 // i was the only child.
+			p.firstChild = 0 // i was the only child.
 		} else {
-			p.FirstChild = next
+			p.firstChild = next
 		}
 	}
-	t.Parent = 0
-	t.NextSibling, t.PrevSibling = i, i // Solitary is a ring of one.
+	t.parent = 0
+	t.nextSibling, t.prevSibling = i, i // Solitary is a ring of one.
 }
 
 // linkAfter splices solitary i into anchor's ring, directly after anchor. It does
 // not touch Parent; callers set it.
 func (laot *LAOT[T, K]) linkAfter(anchor, i thingidx) {
 	at, it := laot.thing(anchor), laot.thing(i)
-	next := at.NextSibling
-	at.NextSibling = i
-	it.PrevSibling = anchor
-	it.NextSibling = next
-	laot.thing(next).PrevSibling = i
+	next := at.nextSibling
+	at.nextSibling = i
+	it.prevSibling = anchor
+	it.nextSibling = next
+	laot.thing(next).prevSibling = i
 }
 
 // tail returns the last child of p, or 0 if p has none.
 func (laot *LAOT[T, K]) tail(p thingidx) thingidx {
-	first := laot.thing(p).FirstChild
+	first := laot.thing(p).firstChild
 	if first == 0 {
 		return 0
 	}
-	return laot.thing(first).PrevSibling
+	return laot.thing(first).prevSibling
 }
 
 // appendChild detaches c from wherever it was and links it as p's last child.
 func (laot *LAOT[T, K]) appendChild(p, c thingidx) {
 	laot.unlink(c)
-	laot.thing(c).Parent = p
-	first := laot.thing(p).FirstChild
+	laot.thing(c).parent = p
+	first := laot.thing(p).firstChild
 	if first == 0 {
-		laot.thing(p).FirstChild = c // Already a ring of one, courtesy of unlink.
+		laot.thing(p).firstChild = c // Already a ring of one, courtesy of unlink.
 		return
 	}
-	laot.linkAfter(laot.thing(first).PrevSibling, c)
+	laot.linkAfter(laot.thing(first).prevSibling, c)
 }
 
 // isAncestor reports whether anc is i or one of i's ancestors. It is the cycle
@@ -305,7 +363,7 @@ func (laot *LAOT[T, K]) isAncestor(anc, i thingidx) bool {
 		if i == anc {
 			return true
 		}
-		i = laot.thing(i).Parent
+		i = laot.thing(i).parent
 	}
 	return false
 }
@@ -318,7 +376,7 @@ func (laot *LAOT[T, K]) ringLen(first thingidx) int {
 	n := 0
 	for c := first; ; {
 		n++
-		c = laot.thing(c).NextSibling
+		c = laot.thing(c).nextSibling
 		if c == first || c == 0 {
 			return n
 		}
@@ -330,10 +388,10 @@ func (laot *LAOT[T, K]) freeSubtree(i thingidx) {
 	if i == 0 {
 		return
 	}
-	first := laot.thing(i).FirstChild
+	first := laot.thing(i).firstChild
 	if first != 0 {
 		for c := first; ; {
-			next := laot.thing(c).NextSibling // Read before the free clobbers it.
+			next := laot.thing(c).nextSibling // Read before the free clobbers it.
 			laot.freeSubtree(c)
 			if next == first {
 				break
@@ -363,13 +421,13 @@ func (ref LAOTRef[T, K]) thing() *thing[T, K] { return ref.laot.thing(ref.laot.r
 // Value returns a pointer to the stored value. The pointer stays valid for the
 // life of the LAOT, since the backing array never moves. A null ref yields a
 // pointer into the sink.
-func (ref LAOTRef[T, K]) Value() *T { return &ref.thing().v }
+func (ref LAOTRef[T, K]) Value() *T { return &ref.thing().V }
 
 // Set assigns the stored value and returns ref, so that allocating a thing and
 // initializing it chain into one expression. Setting through a null ref writes to
 // the sink, harmlessly.
 func (ref LAOTRef[T, K]) Set(v T) LAOTRef[T, K] {
-	ref.thing().v = v
+	ref.thing().V = v
 	return ref
 }
 
@@ -378,7 +436,7 @@ func (ref LAOTRef[T, K]) Set(v T) LAOTRef[T, K] {
 // stay fluent for the fields it has no dedicated verb for. Updating through a null
 // ref applies f to the sink, harmlessly.
 func (ref LAOTRef[T, K]) Update(f func(*T)) LAOTRef[T, K] {
-	f(&ref.thing().v)
+	f(&ref.thing().V)
 	return ref
 }
 
@@ -389,13 +447,13 @@ func (ref LAOTRef[T, K]) Kind() K { return ref.thing().kind }
 // [LAOT.Ref] to get a handle back.
 func (ref LAOTRef[T, K]) Idx() thingidx { return ref.laot.resolve(ref) }
 
-func (ref LAOTRef[T, K]) Parent() LAOTRef[T, K] { return ref.laot.Ref(ref.thing().Parent) }
-func (ref LAOTRef[T, K]) Sib() LAOTRef[T, K]    { return ref.laot.Ref(ref.thing().NextSibling) }
+func (ref LAOTRef[T, K]) Parent() LAOTRef[T, K] { return ref.laot.Ref(ref.thing().parent) }
+func (ref LAOTRef[T, K]) Sib() LAOTRef[T, K]    { return ref.laot.Ref(ref.thing().nextSibling) }
 func (ref LAOTRef[T, K]) SibPrev() LAOTRef[T, K] {
-	return ref.laot.Ref(ref.thing().PrevSibling)
+	return ref.laot.Ref(ref.thing().prevSibling)
 }
 func (ref LAOTRef[T, K]) FirstChild() LAOTRef[T, K] {
-	return ref.laot.Ref(ref.thing().FirstChild)
+	return ref.laot.Ref(ref.thing().firstChild)
 }
 
 // LastChild returns the last child of ref, derived from the ring rather than stored.
@@ -403,12 +461,12 @@ func (ref LAOTRef[T, K]) LastChild() LAOTRef[T, K] {
 	return ref.laot.Ref(ref.laot.tail(ref.laot.resolve(ref)))
 }
 
-func (ref LAOTRef[T, K]) HasParent() bool   { return ref.thing().Parent != 0 }
-func (ref LAOTRef[T, K]) HasChildren() bool { return ref.thing().FirstChild != 0 }
+func (ref LAOTRef[T, K]) HasParent() bool   { return ref.thing().parent != 0 }
+func (ref LAOTRef[T, K]) HasChildren() bool { return ref.thing().firstChild != 0 }
 
 // NumChildren returns the number of direct children of ref.
 func (ref LAOTRef[T, K]) NumChildren() int {
-	return ref.laot.ringLen(ref.thing().FirstChild)
+	return ref.laot.ringLen(ref.thing().firstChild)
 }
 
 // AllChildren implements [iter.Seq] over the direct children of ref, in ring order.
@@ -416,9 +474,19 @@ func (ref LAOTRef[T, K]) NumChildren() int {
 // The body may [LAOTRef.Delete] or [LAOTRef.Orphan] the child it was handed —
 // including the first one. Any other structural change to this ring during
 // iteration is undefined.
+//
+// TODO(perf): a tree walk built on this costs roughly 2-3x the same walk over a
+// pointer tree, and none of that is a cache effect -- the dependent-load chain is
+// identical. It is validation: every node is resolved twice (once here, once by
+// whatever the body calls), each resolve doing a bounds check, a generation compare
+// and a kind compare, on top of the ring pre-count below. A walk that resolved once
+// per node and skipped the pre-count would close most of the gap, but the pre-count
+// is exactly what makes delete-during-iteration safe, so it wants to be a second
+// iterator with a narrower contract rather than a change to this one. Use
+// [LAOT.All] instead wherever the job does not actually need the tree.
 func (ref LAOTRef[T, K]) AllChildren(yield func(LAOTRef[T, K]) bool) {
 	laot := ref.laot
-	first := ref.thing().FirstChild
+	first := ref.thing().firstChild
 	// Counting the ring up front, then walking a fixed number of steps and
 	// reading the next index before each yield, is what lets the body remove the
 	// node it is looking at. Terminating on "came back to the head" instead would
@@ -441,7 +509,7 @@ func (ref LAOTRef[T, K]) AllSiblings(yield func(LAOTRef[T, K]) bool) {
 func (laot *LAOT[T, K]) iterRing(first thingidx, n int, yield func(LAOTRef[T, K]) bool) {
 	c := first
 	for i := 0; i < n; i++ {
-		next := laot.thing(c).NextSibling
+		next := laot.thing(c).nextSibling
 		if !yield(laot.Ref(c)) {
 			return
 		}
@@ -507,19 +575,19 @@ func (ref LAOTRef[T, K]) insert(node LAOTRef[T, K], before bool) LAOTRef[T, K] {
 	if a == 0 || n == 0 || a == n {
 		return laot.null()
 	}
-	parent := laot.thing(a).Parent
+	parent := laot.thing(a).parent
 	if laot.isAncestor(n, parent) {
 		return laot.null() // node is parent, or an ancestor of it: would cycle the tree.
 	}
 	laot.unlink(n) // May re-seat parent's FirstChild if n was the head; we fix it up below.
-	laot.thing(n).Parent = parent
+	laot.thing(n).parent = parent
 	anchor := a
 	if before {
-		anchor = laot.thing(a).PrevSibling
+		anchor = laot.thing(a).prevSibling
 	}
 	laot.linkAfter(anchor, n)
-	if before && laot.thing(parent).FirstChild == a {
-		laot.thing(parent).FirstChild = n // n goes ahead of the old head, so it is the head now.
+	if before && laot.thing(parent).firstChild == a {
+		laot.thing(parent).firstChild = n // n goes ahead of the old head, so it is the head now.
 	}
 	return laot.Ref(n)
 }
@@ -539,31 +607,31 @@ func (ref LAOTRef[T, K]) AdoptChildrenOf(other LAOTRef[T, K]) {
 	if p == 0 || o == 0 || p == o || laot.isAncestor(o, p) {
 		return
 	}
-	first := laot.thing(o).FirstChild
+	first := laot.thing(o).firstChild
 	if first == 0 {
 		return
 	}
 	for c := first; ; {
-		next := laot.thing(c).NextSibling
-		laot.thing(c).Parent = p
+		next := laot.thing(c).nextSibling
+		laot.thing(c).parent = p
 		if next == first {
 			break
 		}
 		c = next
 	}
-	laot.thing(o).FirstChild = 0
+	laot.thing(o).firstChild = 0
 
-	pfirst := laot.thing(p).FirstChild
+	pfirst := laot.thing(p).firstChild
 	if pfirst == 0 {
-		laot.thing(p).FirstChild = first
+		laot.thing(p).firstChild = first
 		return
 	}
 	// Splice the whole ring onto p's tail in O(1).
-	last, ptail := laot.thing(first).PrevSibling, laot.thing(pfirst).PrevSibling
-	laot.thing(ptail).NextSibling = first
-	laot.thing(first).PrevSibling = ptail
-	laot.thing(last).NextSibling = pfirst
-	laot.thing(pfirst).PrevSibling = last
+	last, ptail := laot.thing(first).prevSibling, laot.thing(pfirst).prevSibling
+	laot.thing(ptail).nextSibling = first
+	laot.thing(first).prevSibling = ptail
+	laot.thing(last).nextSibling = pfirst
+	laot.thing(pfirst).prevSibling = last
 }
 
 // Orphan detaches ref from its parent and siblings. ref stays alive as a solitary
