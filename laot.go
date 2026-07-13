@@ -8,8 +8,8 @@
 // # The null sink
 //
 // Index 0 is the null sink. It is a real, allocated thing that is never handed
-// out, never freed, and never owned by anyone. It exists so that no operation in
-// this package has to panic or return an error:
+// out, never freed, and never owned by anyone. It exists so that no operation on
+// an initialized LAOT has to panic or return an error:
 //
 //   - A link field equal to 0 means "none" and is never followed as a node.
 //   - Allocation failure, a stale handle, a handle from another LAOT, and a
@@ -21,6 +21,16 @@
 // The contract is therefore: check the ref you were handed. [LAOTRef.IsNull]
 // reports whether a ref resolves to the sink; operating on one anyway is a
 // no-op or yields another null ref.
+//
+// # Lifecycle
+//
+// A LAOT must be [LAOT.Reset] before use: the zero LAOT has no backing array, so
+// it has no null sink to absorb a dereference. Reuse it with [LAOT.Clear], which
+// empties it while keeping its capacity, so a reuse costs no allocation.
+//
+// Both discard everything, and both leave every handle taken beforehand stale.
+// Such a handle resolves to the null sink from then on, rather than silently
+// naming whatever thing lands in its slot next.
 package intrusive
 
 import "slices"
@@ -28,10 +38,13 @@ import "slices"
 // thingidx indexes into [LAOT.arrthings]. Zero is the null sink, never a live thing.
 type thingidx = uint32
 
-// LAOT is a Large Array Of Thing. Its capacity is fixed at construction, so
-// pointers returned by [LAOTRef.Value] stay valid for the LAOT's whole life.
+// LAOT is a Large Array Of Thing. Its capacity is fixed between resets, so
+// pointers returned by [LAOTRef.Value] stay valid until the next [LAOT.Reset] or
+// [LAOT.Clear].
 //
-// The zero LAOT holds nothing and hands out null refs. Use [NewLAOT].
+// The zero LAOT is not usable: it has no backing array, and so no null sink to
+// absorb a dereference. [LAOT.Len], [LAOT.Cap], [LAOT.Check] and [LAOT.New] are
+// safe on one, but dereferencing a ref taken from it panics. Reset it first.
 type LAOT[T any, K comparable] struct {
 	// lastAssignedSlot is the high water mark of slots ever handed out.
 	lastAssignedSlot thingidx
@@ -63,9 +76,51 @@ type thing[T any, K comparable] struct {
 	FirstChild thingidx
 }
 
-func (laot *LAOT[T, K]) Reset(maxThings int) {
-	laot.arrthings = slices.Grow(laot.arrthings[:0], maxThings)
-	laot.arrthings = laot.arrthings[:maxThings]
+// Reset discards every thing and resizes the LAOT to hold up to maxThings live
+// things at once. Handles taken before the call are all stale afterwards.
+func (laot *LAOT[T, K]) Reset(maxThings int) { laot.reset(maxThings) }
+
+// Clear discards every thing but keeps the capacity, so reusing a LAOT costs no
+// allocation. Handles taken before the call are all stale afterwards.
+func (laot *LAOT[T, K]) Clear() { laot.reset(laot.Cap()) }
+
+func (laot *LAOT[T, K]) zerothing(gen uint32) thing[T, K] {
+	return thing[T, K]{gen: gen}
+}
+
+// reset clears every slot this life ever handed out, then resizes. It is the
+// single primitive behind Reset and Clear.
+func (laot *LAOT[T, K]) reset(maxThings int) {
+	if maxThings < 0 {
+		maxThings = 0
+	}
+	// Clear before resizing, and clear the whole high water mark even when the
+	// LAOT is about to shrink below it: a later Reset that grows back into these
+	// slots must not find them still holding a live kind and a matching generation.
+	//
+	// Slots past the high water mark were never handed out, so they are already
+	// clear -- zeroed by make, or cleared by the reset that ended the previous
+	// life. That is what lets this cost what was used, not what was reserved, and
+	// Check asserts it rather than trusting it.
+	for i := thingidx(1); i <= laot.lastAssignedSlot; i++ {
+		t := laot.thing(i)
+		// The generation is the one field that must survive a reset. Bumping it is
+		// what makes every handle from the previous life resolve to the null sink,
+		// instead of silently naming whatever thing lands in its slot next.
+		*t = laot.zerothing(t.gen + 1)
+	}
+
+	need := maxThings + 1 // Slot 0 is the null sink.
+	if need > cap(laot.arrthings) {
+		// Grow the full slice, never arrthings[:0]: Grow copies what the length
+		// says, and a reallocation has to carry the generations across with it.
+		laot.arrthings = slices.Grow(laot.arrthings, need-len(laot.arrthings))
+	}
+	laot.arrthings = laot.arrthings[:need]
+	laot.arrthings[0] = laot.zerothing(0) // Scrub the sink. Its generation stays 0, forever.
+	laot.lastAssignedSlot = 0
+	laot.freeHead = 0
+	laot.nlive = 0
 }
 
 // Cap returns the maximum number of live things.
@@ -169,7 +224,7 @@ func (laot *LAOT[T, K]) free(i thingidx) {
 	if t.kind == zerok {
 		return // Already free. Without this, a double free splices the freelist into a cycle.
 	}
-	*t = thing[T, K]{gen: t.gen + 1}
+	*t = laot.zerothing(t.gen + 1)
 	t.NextSibling = laot.freeHead
 	laot.freeHead = i
 	laot.nlive--

@@ -553,6 +553,185 @@ func TestSlotRecycling(t *testing.T) {
 	}
 }
 
+func TestReset(t *testing.T) {
+	laot := new(testLAOT)
+	laot.Reset(8)
+	ck(t, laot)
+	if laot.Cap() != 8 || laot.Len() != 0 {
+		t.Fatalf("Cap=%d Len=%d, want 8 and 0", laot.Cap(), laot.Len())
+	}
+
+	// Reset over a live tree.
+	p := mk(t, laot, "p")
+	for _, name := range []string{"a", "b", "c"} {
+		*p.NewChild(kindNode).Value() = name
+	}
+	ck(t, laot)
+
+	laot.Reset(4)
+	ck(t, laot)
+	if laot.Cap() != 4 || laot.Len() != 0 {
+		t.Fatalf("after Reset(4): Cap=%d Len=%d, want 4 and 0", laot.Cap(), laot.Len())
+	}
+	// The whole capacity is usable again, so nothing was left behind holding a slot.
+	for i := 0; i < 4; i++ {
+		mk(t, laot, "fresh")
+	}
+	ck(t, laot)
+	if !laot.New(kindNode).IsNull() {
+		t.Error("LAOT should be full at its new capacity")
+	}
+}
+
+func TestClear(t *testing.T) {
+	laot := new(testLAOT)
+	laot.Reset(8)
+	p := mk(t, laot, "p")
+	for _, name := range []string{"a", "b", "c"} {
+		*p.NewChild(kindNode).Value() = name
+	}
+	ck(t, laot)
+
+	before := &laot.arrthings[0]
+	laot.Clear()
+	ck(t, laot)
+
+	// Clear is the reuse path: it must not touch the allocator.
+	if &laot.arrthings[0] != before {
+		t.Error("Clear reallocated the backing array")
+	}
+	if laot.Cap() != 8 {
+		t.Errorf("Cap=%d after Clear, want 8 (capacity is preserved)", laot.Cap())
+	}
+	if laot.Len() != 0 {
+		t.Errorf("Len=%d after Clear, want 0", laot.Len())
+	}
+	for i := 0; i < 8; i++ {
+		mk(t, laot, "fresh")
+	}
+	ck(t, laot)
+}
+
+// TestHandlesDieOnReuse is the point of the lifecycle design: a reset that zeroed
+// generations would let a handle from the previous life name whatever thing lands
+// in its slot next, which is the very ABA the generation counter exists to stop.
+func TestHandlesDieOnReuse(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		reuse func(*testLAOT)
+	}{
+		{"Clear", func(l *testLAOT) { l.Clear() }},
+		{"Reset", func(l *testLAOT) { l.Reset(8) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			laot := new(testLAOT)
+			laot.Reset(8)
+			old := []testRef{mk(t, laot, "old0"), mk(t, laot, "old1"), mk(t, laot, "old2")}
+			old[0].AdoptChild(old[1])
+			old[1].AdoptChild(old[2])
+			ck(t, laot)
+
+			tc.reuse(laot)
+			ck(t, laot)
+
+			// The same slots are handed straight back out, which is exactly when a
+			// stale handle would alias a live thing.
+			fresh := []testRef{mk(t, laot, "new0"), mk(t, laot, "new1"), mk(t, laot, "new2")}
+			ck(t, laot)
+			for i, ref := range fresh {
+				if got := ref.Idx(); got != thingidx(i+1) {
+					t.Fatalf("fresh[%d] landed in slot %d, want %d; the test is not exercising reuse", i, got, i+1)
+				}
+			}
+
+			for i, ref := range old {
+				if ref.IsValid() {
+					t.Errorf("old[%d] survived the reuse", i)
+				}
+				// Every stale handle resolves to the one null sink, so reads and
+				// writes through them land there and see each other's garbage. What
+				// must never happen is a stale handle reaching the live thing that
+				// now occupies its old slot.
+				if v := *ref.Value(); v == *fresh[i].Value() {
+					t.Errorf("old[%d] reads %q: a stale handle is aliasing the live thing in its old slot", i, v)
+				}
+				*ref.Value() = "clobber"
+				if !ref.Parent().IsNull() || !ref.FirstChild().IsNull() {
+					t.Errorf("old[%d] still navigates the tree it used to be in", i)
+				}
+				ref.Delete() // Must not free a live slot.
+			}
+			ck(t, laot)
+
+			for i, ref := range fresh {
+				want := "new" + string(rune('0'+i))
+				if !ref.IsValid() || *ref.Value() != want {
+					t.Errorf("fresh[%d] = %q (valid=%v), want %q: stale handles corrupted it", i, *ref.Value(), ref.IsValid(), want)
+				}
+			}
+			if laot.Len() != 3 {
+				t.Errorf("Len=%d, want 3", laot.Len())
+			}
+		})
+	}
+}
+
+// TestResetShrinkGrow covers the case that a naive "clear only what the new length
+// covers" reset gets wrong: shrinking below the high water mark and later growing
+// back must not re-expose the slots in between.
+func TestResetShrinkGrow(t *testing.T) {
+	laot := new(testLAOT)
+	laot.Reset(64)
+	var old []testRef
+	for i := 0; i < 40; i++ {
+		old = append(old, mk(t, laot, "old"))
+	}
+	ck(t, laot)
+
+	laot.Reset(2) // Well below the high water mark of 40.
+	ck(t, laot)
+	if laot.Cap() != 2 {
+		t.Fatalf("Cap=%d, want 2", laot.Cap())
+	}
+
+	laot.Reset(64) // Grow back over the slots that were just dropped.
+	ck(t, laot)
+	if laot.Len() != 0 {
+		t.Errorf("Len=%d after growing back, want 0: a thing from the first life was resurrected", laot.Len())
+	}
+	for i, ref := range old {
+		if ref.IsValid() {
+			t.Fatalf("old[%d] came back to life across a shrink and a grow", i)
+		}
+	}
+	// The full capacity is genuinely free.
+	for i := 0; i < 64; i++ {
+		mk(t, laot, "fresh")
+	}
+	ck(t, laot)
+}
+
+func TestZeroValueLAOT(t *testing.T) {
+	var laot testLAOT
+	ck(t, &laot) // A zero LAOT violates nothing; it just holds nothing.
+	if laot.Len() != 0 || laot.Cap() != 0 {
+		t.Errorf("Len=%d Cap=%d, want 0 and 0", laot.Len(), laot.Cap())
+	}
+	// New must refuse rather than panic: alloc finds no room and returns the null ref.
+	if !laot.New(kindNode).IsNull() {
+		t.Error("New on a zero LAOT should return the null ref")
+	}
+	if !laot.Ref(0).IsNull() || !laot.Ref(1).IsNull() {
+		t.Error("every ref from a zero LAOT should be null")
+	}
+	// Clear on a zero LAOT is legal and leaves it usable-but-empty.
+	laot.Clear()
+	ck(t, &laot)
+	if laot.Cap() != 0 {
+		t.Errorf("Cap=%d after Clear, want 0", laot.Cap())
+	}
+}
+
 func FuzzLAOT(f *testing.F) {
 	f.Add([]byte{0, 0, 0, 1, 1, 2, 3, 4, 5, 6, 7})
 	f.Add([]byte{0, 1, 0, 1, 2, 2, 6, 6, 3, 3, 4, 4, 5, 5})
@@ -571,7 +750,7 @@ func FuzzLAOT(f *testing.F) {
 		for i := 0; i+2 < len(ops); i += 3 {
 			op, x, y := ops[i], ops[i+1], ops[i+2]
 			a, b := pick(x), pick(y)
-			switch op % 8 {
+			switch op % 10 {
 			case 0:
 				if ref := laot.New(kindNode); ref.IsValid() {
 					live = append(live, ref)
@@ -592,11 +771,17 @@ func FuzzLAOT(f *testing.F) {
 				a.Orphan()
 			case 7:
 				a.Delete()
+			case 8:
+				// Every ref still in live is now stale, and gets fed straight back
+				// into the operations above. That is the point.
+				laot.Clear()
+			case 9:
+				laot.Reset(int(y) % 24) // Shrinks and grows, re-exposing old slots.
 			}
 			// The structure must be valid after every single operation, however
 			// degenerate the arguments were.
 			if err := laot.Check(); err != nil {
-				t.Fatalf("op %d (%d,%d) broke an invariant: %v", op%8, x, y, err)
+				t.Fatalf("op %d (%d,%d) broke an invariant: %v", op%10, x, y, err)
 			}
 			// Walking from any handle, live or stale, must terminate.
 			for _, ref := range live {

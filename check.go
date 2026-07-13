@@ -139,6 +139,19 @@ func (laot *LAOT[T, K]) Check() error {
 		nfree++
 		f = laot.thing(f).NextSibling
 	}
+	// Slots past the high water mark have never been handed out in this life, and
+	// reset declines to clear them on exactly that basis. Check the whole capacity
+	// rather than the length, because a Reset that shrinks and later grows back
+	// re-exposes slots that are beyond the length but still inside the array: if
+	// reset ever left one dirty, this is where it surfaces, at the reset that did it.
+	var zerok K
+	all := laot.arrthings[:cap(laot.arrthings)]
+	for i := int(high) + 1; i < len(all); i++ {
+		if all[i].kind != zerok {
+			return fmt.Errorf("slot %d is past the high water mark %d but still holds a live kind: a reset left it dirty", i, high)
+		}
+	}
+
 	// Accounting closes: everything ever handed out is either live or on the
 	// freelist. A gap means a leak; an overlap means a double free.
 	if nlive+nfree != int(high) {
