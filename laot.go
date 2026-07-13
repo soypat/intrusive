@@ -148,7 +148,7 @@ func (laot *LAOT[T, K]) New(k K) LAOTRef[T, K] {
 // Ref returns a handle to idx, tagged with the generation currently living
 // there. Out of range indices yield the null ref.
 func (laot *LAOT[T, K]) Ref(idx thingidx) LAOTRef[T, K] {
-	if uint(idx) >= uint(len(laot.arrthings)) {
+	if laot == nil || uint(idx) >= uint(len(laot.arrthings)) {
 		return laot.null()
 	}
 	return LAOTRef[T, K]{laot: laot, idx: idx, gen: laot.arrthings[idx].gen}
@@ -169,10 +169,10 @@ type LAOTRef[T any, K comparable] struct {
 }
 
 // resolve turns a handle into a raw index, and is the single point at which that
-// happens. Null, stale, out of range, freed, and foreign handles all resolve to
-// the null sink.
+// happens. Null, stale, out of range, foreign, and arena-less handles all resolve
+// to the null sink.
 func (laot *LAOT[T, K]) resolve(ref LAOTRef[T, K]) thingidx {
-	if ref.laot != laot || uint(ref.idx) >= uint(len(laot.arrthings)) {
+	if laot == nil || ref.laot != laot || uint(ref.idx) >= uint(len(laot.arrthings)) {
 		return 0
 	}
 	var zerok K
@@ -184,7 +184,18 @@ func (laot *LAOT[T, K]) resolve(ref LAOTRef[T, K]) thingidx {
 }
 
 // thing is raw, unchecked access. Index 0 yields the null sink.
-func (laot *LAOT[T, K]) thing(i thingidx) *thing[T, K] { return &laot.arrthings[i] }
+//
+// A nil LAOT has no sink to yield, so it manufactures one. That is the zero value
+// of [LAOTRef] -- which every wrapper type built over a ref inherits as its own
+// zero value -- and it has to absorb reads and writes like any other null ref
+// rather than panicking, or the null-sink contract would stop one level above this
+// package.
+func (laot *LAOT[T, K]) thing(i thingidx) *thing[T, K] {
+	if laot == nil {
+		return new(thing[T, K])
+	}
+	return &laot.arrthings[i]
+}
 
 func (laot *LAOT[T, K]) alive(i thingidx) bool {
 	var zerok K
@@ -337,6 +348,11 @@ func (laot *LAOT[T, K]) freeSubtree(i thingidx) {
 // its thing has been deleted, or it names a slot that has since been recycled.
 func (ref LAOTRef[T, K]) IsNull() bool { return ref.laot == nil || ref.laot.resolve(ref) == 0 }
 
+// Null returns the null ref of ref's LAOT. It is what a lookup returns when it
+// finds nothing: a null bound to the same arena, so that the chain that follows
+// sinks into slot 0 rather than into a manufactured one.
+func (ref LAOTRef[T, K]) Null() LAOTRef[T, K] { return ref.laot.null() }
+
 // IsValid reports whether ref names a live thing.
 func (ref LAOTRef[T, K]) IsValid() bool { return !ref.IsNull() }
 
@@ -348,6 +364,23 @@ func (ref LAOTRef[T, K]) thing() *thing[T, K] { return ref.laot.thing(ref.laot.r
 // life of the LAOT, since the backing array never moves. A null ref yields a
 // pointer into the sink.
 func (ref LAOTRef[T, K]) Value() *T { return &ref.thing().v }
+
+// Set assigns the stored value and returns ref, so that allocating a thing and
+// initializing it chain into one expression. Setting through a null ref writes to
+// the sink, harmlessly.
+func (ref LAOTRef[T, K]) Set(v T) LAOTRef[T, K] {
+	ref.thing().v = v
+	return ref
+}
+
+// Update applies f to the stored value in place and returns ref. It is the
+// chainable form of [LAOTRef.Value]: a fluent layer built over a LAOT needs it to
+// stay fluent for the fields it has no dedicated verb for. Updating through a null
+// ref applies f to the sink, harmlessly.
+func (ref LAOTRef[T, K]) Update(f func(*T)) LAOTRef[T, K] {
+	f(&ref.thing().v)
+	return ref
+}
 
 // Kind returns the thing's kind, or the zero K for a null ref.
 func (ref LAOTRef[T, K]) Kind() K { return ref.thing().kind }
