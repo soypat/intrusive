@@ -44,15 +44,9 @@ in it. Measured on a 200k-node tree against the equivalent `*Node` tree:
 An empty heap marks in 79 µs, so the LAOT costs the collector essentially nothing. Put one
 `string` in your `T` and this evaporates — the collector goes back to scanning every entry.
 
-**Sweep the array, don't walk the tree.** `All` visits every live thing in slot order: sequential,
-prefetched, and several times faster per thing than descending the tree. Reach for it whenever the
-job is "touch everything" rather than "descend from here".
-
-**Traversal is not the selling point — be clear-eyed about this.** Chasing `arrthings[next]` is a
-chain of dependent loads, exactly like chasing `*next`, and indices do nothing to shorten it. On
-top of that, every dereference is validated (bounds, generation, kind). A tree walk over a LAOT
-costs **2–4× the same walk over a pointer tree**. What you buy is safety, compactness and a quiet
-GC — not pointer-chasing speed.
+**Non-goal: Traversal slower than pointer chasing**:  A tree walk over a LAOT
+costs **2–4× the same walk over a pointer tree** due to validation of indices. What you buy is safety, compactness and a quiet
+GC — not pointer-chasing speed. Also although memory is contigous it does not guarantee cache locality. Locality depends on order which you added entities to LAOT.
 
 Times below are ns per node, same 200k-node tree:
 
@@ -63,10 +57,6 @@ Times below are ns per node, same 200k-node tree:
 | tree walk, built scattered | 18.7 | 40.7 |
 | tree walk, after delete/reuse churn | — | 50.6 |
 
-Two things fall out of that table. **Locality comes from the order you build in, not from using
-indices** — a pointer tree allocated in tree order is fast for the same reason. And a LAOT's
-locality *decays*: once the freelist starts handing back slots, slot order stops tracking tree
-order.
 
 ## [inventory-ecs](./_examples/inventory-ecs/inventory.go) example
 In this example the LAOT is used to contain the following data structure:
