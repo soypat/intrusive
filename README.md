@@ -34,19 +34,17 @@ random operation sequences through it.
 **Compact, and invisible to the GC.** The arena is one allocation. If `T` holds no pointers, the
 whole thing holds no pointers, and Go's collector never scans it — no matter how many things are
 in it. `BenchmarkGCMark` and `BenchmarkHeapFootprint` in [laot_bench_test.go](./laot_bench_test.go)
-measure a 200k-node tree against the equivalent `*Node` tree, same shape, same 40-byte payload:
+measure trees spanning 1k to 4M nodes.
 
-|  | empty heap | pointer tree | LAOT | LAOT, one `string` in `T` |
-|---|---|---|---|---|
-| full GC cycle | 0.19 ms | 13.8 ms | **0.26 ms** | 1.9 ms |
-| cost over empty heap | — | 13.6 ms | **0.07 ms** | 1.7 ms |
-| heap objects | — | 200,000 | **2** | **2** |
-| bytes/node | — | 80 | 64 | 64 |
+| Type | 1k nodes  | 262k nodes | 4M nodes |
+|---|---|---|---|
+| Empty (control) | 0.16ms/GC | 0.18ms/GC | 0.14ms/GC |
+| Pointer Tree `new(thing)` | 2.2ms/GC | 13ms/GC | 392ms/GC |
+| Pointer-to-Array `&things[idx]` | 1.9ms/GC | 4.2ms/GC | 61ms/GC |
+|  `intrusive.LAOT[thing]` | 0.14ms/GC | 0.14ms/GC | 0.14ms/GC |
+| `intrusive.LAOT[string]` | 0.74ms/GC | 1.8ms/GC | 22ms/GC | 
 
-Reproduce with `go test -run '^$' -bench 'GCMark|HeapFootprint' -benchtime 20x`; times are from an
-i5-8265U, and the ratios are the portable part. Put one `string` in your `T` and most of the win
-evaporates: the layout and the object count do not change, but the arena goes back on the scan list
-and the collector walks every entry again.
+Note how adding a pointer to the LAOT (`LAOT[string]`) decreases GC performance notably but if no pointer is present it maintains a consistent GC scan timing. Benchmarks ran on Intel(R) Core(TM) i5-8265U CPU @ 1.60GHz.
 
 **Non-goal: Traversal slower than pointer chasing**:  A tree walk over a LAOT
 costs **2–4× the same walk over a pointer tree** due to validation of indices. What you buy is safety, compactness and a quiet
