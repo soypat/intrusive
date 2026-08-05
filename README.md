@@ -33,16 +33,18 @@ random operation sequences through it.
 
 **Compact, and invisible to the GC.** The arena is one allocation. If `T` holds no pointers, the
 whole thing holds no pointers, and Go's collector never scans it — no matter how many things are
-in it. Measured on a 200k-node tree against the equivalent `*Node` tree:
+in it. `BenchmarkGCMark` and `BenchmarkHeapFootprint` in [laot_bench_test.go](./laot_bench_test.go)
+measure trees spanning 1k to 4M nodes.
 
-|  | pointer tree | LAOT |
-|---|---|---|
-| GC mark pause | 10.0 ms | 86 µs |
-| heap objects | 199,993 | **2** |
-| bytes/node | 79 | 64 |
+| Type | 1k nodes  | 262k nodes | 4M nodes |
+|---|---|---|---|
+| Empty (control) | 0.16ms/GC | 0.18ms/GC | 0.14ms/GC |
+| Pointer Tree `new(thing)` | 2.2ms/GC | 13ms/GC | 392ms/GC |
+| Pointer-to-Array `&things[idx]` | 1.9ms/GC | 4.2ms/GC | 61ms/GC |
+|  `intrusive.LAOT[thing]` | 0.14ms/GC | 0.14ms/GC | 0.14ms/GC |
+| `intrusive.LAOT[string]` | 0.74ms/GC | 1.8ms/GC | 22ms/GC | 
 
-An empty heap marks in 79 µs, so the LAOT costs the collector essentially nothing. Put one
-`string` in your `T` and this evaporates — the collector goes back to scanning every entry.
+Note how adding a pointer to the LAOT (`LAOT[string]`) decreases GC performance notably but if no pointer is present it maintains a consistent GC scan timing. Benchmarks ran on Intel(R) Core(TM) i5-8265U CPU @ 1.60GHz.
 
 **Non-goal: Traversal slower than pointer chasing**:  A tree walk over a LAOT
 costs **2–4× the same walk over a pointer tree** due to validation of indices. What you buy is safety, compactness and a quiet
