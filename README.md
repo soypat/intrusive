@@ -33,16 +33,20 @@ random operation sequences through it.
 
 **Compact, and invisible to the GC.** The arena is one allocation. If `T` holds no pointers, the
 whole thing holds no pointers, and Go's collector never scans it — no matter how many things are
-in it. Measured on a 200k-node tree against the equivalent `*Node` tree:
+in it. `BenchmarkGCMark` and `BenchmarkHeapFootprint` in [laot_bench_test.go](./laot_bench_test.go)
+measure a 200k-node tree against the equivalent `*Node` tree, same shape, same 40-byte payload:
 
-|  | pointer tree | LAOT |
-|---|---|---|
-| GC mark pause | 10.0 ms | 86 µs |
-| heap objects | 199,993 | **2** |
-| bytes/node | 79 | 64 |
+|  | empty heap | pointer tree | LAOT | LAOT, one `string` in `T` |
+|---|---|---|---|---|
+| full GC cycle | 0.19 ms | 13.8 ms | **0.26 ms** | 1.9 ms |
+| cost over empty heap | — | 13.6 ms | **0.07 ms** | 1.7 ms |
+| heap objects | — | 200,000 | **2** | **2** |
+| bytes/node | — | 80 | 64 | 64 |
 
-An empty heap marks in 79 µs, so the LAOT costs the collector essentially nothing. Put one
-`string` in your `T` and this evaporates — the collector goes back to scanning every entry.
+Reproduce with `go test -run '^$' -bench 'GCMark|HeapFootprint' -benchtime 20x`; times are from an
+i5-8265U, and the ratios are the portable part. Put one `string` in your `T` and most of the win
+evaporates: the layout and the object count do not change, but the arena goes back on the scan list
+and the collector walks every entry again.
 
 **Non-goal: Traversal slower than pointer chasing**:  A tree walk over a LAOT
 costs **2–4× the same walk over a pointer tree** due to validation of indices. What you buy is safety, compactness and a quiet

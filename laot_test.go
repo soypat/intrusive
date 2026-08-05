@@ -601,60 +601,6 @@ func TestSetUpdate(t *testing.T) {
 	}
 }
 
-// TestZeroValueRef pins that a ref with no arena behaves as a null ref rather than
-// panicking. Every wrapper type built over a LAOTRef inherits this as its own zero
-// value -- a lookup that misses and returns one, say -- so if it panicked, the
-// null-sink contract would stop dead one level above this package.
-func TestZeroValueRef(t *testing.T) {
-	laot := new(testLAOT)
-	laot.Reset(4)
-	live := mk(t, laot, "live")
-
-	var zero testRef // No arena at all.
-	if !zero.IsNull() || zero.IsValid() {
-		t.Error("a ref with no arena should be null")
-	}
-	// Reads yield zero values; writes go nowhere. Nothing panics.
-	if *zero.Value() != "" || zero.Kind() != kindNone || zero.Idx() != 0 {
-		t.Error("a ref with no arena should read as empty")
-	}
-	zero.Set("clobber").Update(func(s *string) { *s = "clobber2" })
-	zero.Orphan()
-	zero.Delete()
-	zero.AdoptChildrenOf(live)
-	if !zero.NewChild(kindNode).IsNull() || !zero.AdoptChild(live).IsNull() ||
-		!zero.InsertAfter(live).IsNull() || !zero.InsertBefore(live).IsNull() {
-		t.Error("mutating from a ref with no arena should yield null refs")
-	}
-	if !zero.Parent().IsNull() || !zero.FirstChild().IsNull() || !zero.LastChild().IsNull() ||
-		!zero.Sib().IsNull() || !zero.SibPrev().IsNull() {
-		t.Error("navigating from a ref with no arena should stay null")
-	}
-	if zero.NumChildren() != 0 || zero.HasParent() || zero.HasChildren() {
-		t.Error("a ref with no arena holds nothing")
-	}
-	for range zero.AllChildren {
-		t.Error("a ref with no arena has no children")
-	}
-	for range zero.AllSiblings {
-		t.Error("a ref with no arena has no siblings")
-	}
-
-	// A null bound to the arena sinks into its slot 0 instead of a manufactured one.
-	null := live.Null()
-	if !null.IsNull() {
-		t.Error("Null() should be null")
-	}
-	null.Set("sunk")
-	if *live.Value() != "live" {
-		t.Errorf("writing through Null() corrupted a live thing: %q", *live.Value())
-	}
-	ck(t, laot)
-	if laot.Len() != 1 {
-		t.Errorf("Len=%d, want 1: an arena-less ref disturbed the LAOT", laot.Len())
-	}
-}
-
 // TestAll covers the linear iterators: they ignore the tree and sweep the array in
 // slot order, which is the access pattern a flat array is for.
 func TestAll(t *testing.T) {

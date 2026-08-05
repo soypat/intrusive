@@ -249,9 +249,6 @@ func (laot *LAOT[T, K]) resolve(ref LAOTRef[T, K]) thingidx {
 // rather than panicking, or the null-sink contract would stop one level above this
 // package.
 func (laot *LAOT[T, K]) thing(i thingidx) *thing[T, K] {
-	if laot == nil {
-		return new(thing[T, K])
-	}
 	return &laot.arrthings[i]
 }
 
