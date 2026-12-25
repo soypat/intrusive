@@ -19,7 +19,7 @@ import (
 
 func main() {
 	var w World
-	w.Reset(100) // A world must be Reset before use.
+	w.Allocate(100) // A world needs memory before use.
 
 	player := w.NewPlayer("hero").Update(func(e *Entity) {
 		e.Health = 100

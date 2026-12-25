@@ -13,19 +13,22 @@ import (
 // normal API calls it.
 func (laot *LAOT[T, K]) Check() error {
 	if len(laot.arrthings) == 0 {
-		if laot.nlive != 0 || laot.freeHead != 0 || laot.lastAssignedSlot != 0 {
+		if laot.hdr != nil && *laot.hdr != (Header{}) {
 			return errors.New("empty LAOT has non-zero bookkeeping")
 		}
 		return nil
 	}
-	if laot.arrthings[0].gen != 0 {
-		return errors.New("null sink generation was bumped: every null handle is now stale")
+	if laot.hdr == nil {
+		return errors.New("LAOT has things but no header")
 	}
-	if int(laot.lastAssignedSlot) >= len(laot.arrthings) {
-		return fmt.Errorf("high water mark %d out of range for %d slots", laot.lastAssignedSlot, len(laot.arrthings))
+	if laot.arrthings[0].gen != 0 {
+		return errors.New("null sink generation was bumped: every null ref is now stale")
+	}
+	if uint64(laot.hdr.last) >= uint64(len(laot.arrthings)) {
+		return fmt.Errorf("high water mark %d out of range for %d slots", laot.hdr.last, len(laot.arrthings))
 	}
 
-	high := laot.lastAssignedSlot
+	high := laot.hdr.last
 	inRange := func(i thingidx) bool { return i <= high }
 
 	// childOf[i] records the parent whose child ring i was found in, so that a
@@ -125,7 +128,7 @@ func (laot *LAOT[T, K]) Check() error {
 	// The freelist holds exactly the dead slots, once each, and does not cycle.
 	nfree := 0
 	seen := make([]bool, high+1)
-	for f := laot.freeHead; f != 0; {
+	for f := laot.hdr.free; f != 0; {
 		if !inRange(f) {
 			return fmt.Errorf("freelist entry %d out of range (high=%d)", f, high)
 		}
@@ -140,15 +143,12 @@ func (laot *LAOT[T, K]) Check() error {
 		f = laot.thing(f).nextSibling
 	}
 	// Slots past the high water mark have never been handed out in this life, and
-	// reset declines to clear them on exactly that basis. Check the whole capacity
-	// rather than the length, because a Reset that shrinks and later grows back
-	// re-exposes slots that are beyond the length but still inside the array: if
-	// reset ever left one dirty, this is where it surfaces, at the reset that did it.
+	// Clear declines to clear them on exactly that basis. Stop at the length: what
+	// lies between it and the capacity is the caller's, not the LAOT's.
 	var zerok K
-	all := laot.arrthings[:cap(laot.arrthings)]
-	for i := int(high) + 1; i < len(all); i++ {
-		if all[i].kind != zerok {
-			return fmt.Errorf("slot %d is past the high water mark %d but still holds a live kind: a reset left it dirty", i, high)
+	for i := int(high) + 1; i < len(laot.arrthings); i++ {
+		if laot.arrthings[i].kind != zerok {
+			return fmt.Errorf("slot %d is past the high water mark %d but still holds a live kind", i, high)
 		}
 	}
 
@@ -157,8 +157,8 @@ func (laot *LAOT[T, K]) Check() error {
 	if nlive+nfree != int(high) {
 		return fmt.Errorf("accounting: %d live + %d free != %d handed out (leak or double free)", nlive, nfree, high)
 	}
-	if nlive != laot.nlive {
-		return fmt.Errorf("accounting: Len()=%d but %d things are live", laot.nlive, nlive)
+	if nlive != int(laot.hdr.live) {
+		return fmt.Errorf("accounting: Len()=%d but %d things are live", laot.hdr.live, nlive)
 	}
 	return nil
 }

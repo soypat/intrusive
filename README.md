@@ -15,11 +15,11 @@ go get github.com/soypat/intrusive@latest
 **Indices, not pointers.** A node is four `uint32` links plus a generation and a kind. No pointer
 chasing, no per-node allocation, and the whole structure is one contiguous slice.
 
-**Handles go stale, detectably.** Every slot carries a generation, bumped on free and on reset. A
-handle to a recycled slot resolves to null instead of silently naming whatever thing landed there.
+**Refs go stale, detectably.** Every slot carries a generation, bumped on free and on `Clear`. A
+ref to a recycled slot resolves to null instead of silently naming whatever thing landed there.
 
 **No panics, no error returns.** Index 0 is the *null sink*: a real, never-owned thing. Allocation
-failure, a stale handle, a handle from another LAOT, and a refused operation all resolve to it.
+failure, a stale ref, a ref from another LAOT, and a refused operation all resolve to it.
 Reading and writing it is legal and harmless — garbage there is only reachable by starting from a
 null ref, so no live tree can be corrupted by it.
 
@@ -43,6 +43,30 @@ in it. Measured on a 200k-node tree against the equivalent `*Node` tree:
 
 An empty heap marks in 79 µs, so the LAOT costs the collector essentially nothing. Put one
 `string` in your `T` and this evaporates — the collector goes back to scanning every entry.
+
+**Plain state, for deterministic simulations.** A LAOT's whole state is a `Header` and an array
+of `Thing`: words with no pointer in them. Declare them inside your simulation's state and
+`Attach` a LAOT to them, and the arena is copied, checksummed and saved with the rest; a byte copy
+attached elsewhere is the same LAOT. Store a `Ref` (two `uint32`: index and generation) rather
+than a `LAOTRef`, which holds a pointer, or a bare index: it names the same thing in every copy and goes stale on delete. Use a
+32-bit kind, so a `Thing` holds no padding.
+
+```go
+type World struct {
+	Tick   uint32
+	Arena  intrusive.Header
+	Things [1001]intrusive.Thing[Unit, Kind] // 1000 units and the null sink.
+	Target intrusive.Ref
+}
+
+var units intrusive.LAOT[Unit, Kind]
+err := units.Attach(&w.Arena, w.Things[:])
+```
+
+**Bounded, for loaded bytes.** Every loop over links stops after as many steps as the LAOT has
+slots, a link past the end resolves to the null sink, and deleting a subtree does not recurse. Bytes
+that a bad load corrupted make operations refuse or stop early, never hang, panic or overflow the
+stack, and `Check()` reports them. `New` on a full LAOT is counted by `Full()`.
 
 **Non-goal: Traversal slower than pointer chasing**:  A tree walk over a LAOT
 costs **2–4× the same walk over a pointer tree** due to validation of indices. What you buy is safety, compactness and a quiet
@@ -96,7 +120,7 @@ const (
 
 func main() {
 	var laot intrusive.LAOT[string, Kind]
-	laot.Reset(64) // Must be Reset before use.
+	laot.Allocate(64) // Needs memory before use: Allocate it, or Attach your own.
 
 	root := laot.New(KindDir).Set("/")
 	if root.IsNull() {
@@ -120,10 +144,10 @@ func main() {
 
 	doc.Delete() // Frees doc and everything under it, in one pass.
 
-	// A stale handle sinks into slot 0 rather than aliasing a recycled thing.
+	// A stale ref sinks into slot 0 rather than aliasing a recycled thing.
 	fmt.Println(doc.IsNull(), *doc.Value() == "") // true true
 
-	laot.Clear() // Reuse the arena. No allocation, and every handle above goes stale.
+	laot.Clear() // Reuse the arena. No allocation, and every ref above goes stale.
 }
 ```
 

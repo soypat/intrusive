@@ -56,11 +56,11 @@ type World struct {
 	ecs ECS
 }
 
-func (w *World) Reset(maxEntities int) { w.ecs.Reset(maxEntities) }
-func (w *World) Clear()                { w.ecs.Clear() }
-func (w *World) Len() int              { return w.ecs.Len() }
-func (w *World) Cap() int              { return w.ecs.Cap() }
-func (w *World) Check() error          { return w.ecs.Check() }
+func (w *World) Allocate(maxEntities int) { w.ecs.Allocate(maxEntities) }
+func (w *World) Clear()                   { w.ecs.Clear() }
+func (w *World) Len() int                 { return w.ecs.Len() }
+func (w *World) Cap() int                 { return w.ecs.Cap() }
+func (w *World) Check() error             { return w.ecs.Check() }
 
 func (w *World) NewPlayer(name string) Ent    { return w.spawn(KindPlayer, name) }
 func (w *World) NewContainer(name string) Ent { return w.spawn(KindContainer, name) }
@@ -80,7 +80,7 @@ func entName(name string) (static [16]byte) {
 // Ent is a handle to an entity.
 //
 // It is safe to keep chaining on a null Ent. Every verb below resolves through the
-// LAOT's null sink, so a chain against a full or reset world degrades to a null
+// LAOT's null sink, so a chain against a full or cleared world degrades to a null
 // handle instead of panicking partway down it, and a lookup that misses flows
 // straight into the next verb and does nothing. Check once, at the end -- not at
 // every link.

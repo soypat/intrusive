@@ -70,7 +70,7 @@ func wantKids(t *testing.T, ref testRef, want ...string) {
 
 func TestNewAndKind(t *testing.T) {
 	var laot testLAOT
-	laot.Reset(8)
+	laot.Allocate(8)
 	ck(t, &laot)
 	if laot.Cap() != 8 || laot.Len() != 0 {
 		t.Fatalf("Cap=%d Len=%d, want 8 and 0", laot.Cap(), laot.Len())
@@ -108,7 +108,7 @@ func TestNewAndKind(t *testing.T) {
 
 func TestChildOrder(t *testing.T) {
 	var laot testLAOT
-	laot.Reset(8)
+	laot.Allocate(8)
 	p := mk(t, &laot, "p")
 	for _, name := range []string{"a", "b", "c"} {
 		c := p.NewChild(kindNode)
@@ -141,7 +141,7 @@ func TestChildOrder(t *testing.T) {
 // siblings along.
 func TestAdoptIsDetachSingle(t *testing.T) {
 	laot := new(testLAOT)
-	laot.Reset(8)
+	laot.Allocate(8)
 	p1, p2 := mk(t, laot, "p1"), mk(t, laot, "p2")
 	a, b, c := mk(t, laot, "a"), mk(t, laot, "b"), mk(t, laot, "c")
 	x := mk(t, laot, "x")
@@ -182,7 +182,7 @@ func TestAdoptIsDetachSingle(t *testing.T) {
 
 func TestAdoptChildrenOf(t *testing.T) {
 	laot := new(testLAOT)
-	laot.Reset(8)
+	laot.Allocate(8)
 	p1, p2 := mk(t, laot, "p1"), mk(t, laot, "p2")
 	for _, name := range []string{"a", "b", "c"} {
 		*p1.NewChild(kindNode).Value() = name
@@ -220,7 +220,7 @@ func TestOrphan(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			laot := new(testLAOT)
-			laot.Reset(8)
+			laot.Allocate(8)
 			p := mk(t, laot, "p")
 			refs := map[string]testRef{}
 			for _, name := range []string{"a", "b", "c"} {
@@ -250,7 +250,7 @@ func TestOrphan(t *testing.T) {
 
 	t.Run("only child", func(t *testing.T) {
 		laot := new(testLAOT)
-		laot.Reset(8)
+		laot.Allocate(8)
 		p := mk(t, laot, "p")
 		a := p.NewChild(kindNode)
 		*a.Value() = "a"
@@ -267,7 +267,7 @@ func TestOrphan(t *testing.T) {
 
 func TestInsert(t *testing.T) {
 	laot := new(testLAOT)
-	laot.Reset(8)
+	laot.Allocate(8)
 	p := mk(t, laot, "p")
 	a, c := p.NewChild(kindNode), p.NewChild(kindNode)
 	*a.Value(), *c.Value() = "a", "c"
@@ -296,7 +296,7 @@ func TestInsert(t *testing.T) {
 
 func TestDeleteSubtree(t *testing.T) {
 	laot := new(testLAOT)
-	laot.Reset(16)
+	laot.Allocate(16)
 	root := mk(t, laot, "root")
 	a, b := root.NewChild(kindNode), root.NewChild(kindNode)
 	*a.Value(), *b.Value() = "a", "b"
@@ -325,16 +325,16 @@ func TestDeleteSubtree(t *testing.T) {
 	ck(t, laot)
 }
 
-// TestStaleHandle covers the ABA case: a slot is freed and handed out again, and
-// the old handle must not silently address the new thing living there.
-func TestStaleHandle(t *testing.T) {
+// TestStaleRef covers the ABA case: a slot is freed and handed out again, and
+// the old ref must not silently address the new thing living there.
+func TestStaleRef(t *testing.T) {
 	laot := new(testLAOT)
-	laot.Reset(4)
+	laot.Allocate(4)
 	a := mk(t, laot, "a")
 	a.Delete()
 	ck(t, laot)
 	if a.IsValid() {
-		t.Error("handle to a deleted thing should be null")
+		t.Error("ref to a deleted thing should be null")
 	}
 
 	// The freelist hands the same slot straight back.
@@ -344,15 +344,15 @@ func TestStaleHandle(t *testing.T) {
 		t.Fatalf("expected the freed slot 1 to be reused, got %d", b.Idx())
 	}
 	if a.IsValid() {
-		t.Error("stale handle came back to life when its slot was recycled")
+		t.Error("stale ref came back to life when its slot was recycled")
 	}
 	if *a.Value() == "b" {
-		t.Error("stale handle is reading the new thing in its old slot")
+		t.Error("stale ref is reading the new thing in its old slot")
 	}
-	// Writing through the stale handle lands in the null sink and must not touch b.
+	// Writing through the stale ref lands in the null sink and must not touch b.
 	*a.Value() = "clobber"
 	if *b.Value() != "b" {
-		t.Errorf("write through a stale handle corrupted a live thing: b = %q", *b.Value())
+		t.Errorf("write through a stale ref corrupted a live thing: b = %q", *b.Value())
 	}
 	ck(t, laot)
 }
@@ -361,7 +361,7 @@ func TestStaleHandle(t *testing.T) {
 // where reads and writes are harmless.
 func TestNullSink(t *testing.T) {
 	laot := new(testLAOT)
-	laot.Reset(2)
+	laot.Allocate(2)
 	a, b := mk(t, laot, "a"), mk(t, laot, "b")
 	ck(t, laot)
 
@@ -377,9 +377,9 @@ func TestNullSink(t *testing.T) {
 
 	// Every operation on the null ref is a no-op or another null ref, and none
 	// of them may disturb the live tree.
-	null := laot.Ref(0)
+	null := laot.At(0)
 	if !null.IsNull() {
-		t.Fatal("Ref(0) should be null")
+		t.Fatal("At(0) should be null")
 	}
 	*null.Value() = "garbage" // Legal: lands in the sink.
 	null.Orphan()
@@ -410,7 +410,7 @@ func TestNullSink(t *testing.T) {
 // parent chain that loops, which would make every ancestor walk run forever.
 func TestCycleGuard(t *testing.T) {
 	laot := new(testLAOT)
-	laot.Reset(8)
+	laot.Allocate(8)
 	root := mk(t, laot, "root")
 	child := root.NewChild(kindNode)
 	*child.Value() = "child"
@@ -446,8 +446,8 @@ func TestCycleGuard(t *testing.T) {
 
 func TestForeignRefRefused(t *testing.T) {
 	l1, l2 := new(testLAOT), new(testLAOT)
-	l1.Reset(4)
-	l2.Reset(4)
+	l1.Allocate(4)
+	l2.Allocate(4)
 	a := mk(t, l1, "a")
 	b := mk(t, l2, "b")
 	if !a.AdoptChild(b).IsNull() {
@@ -466,7 +466,7 @@ func TestDeleteDuringIteration(t *testing.T) {
 	for _, victim := range []string{"a", "b", "c"} {
 		t.Run("delete "+victim, func(t *testing.T) {
 			laot := new(testLAOT)
-			laot.Reset(8)
+			laot.Allocate(8)
 			p := mk(t, laot, "p")
 			for _, name := range []string{"a", "b", "c"} {
 				*p.NewChild(kindNode).Value() = name
@@ -490,7 +490,7 @@ func TestDeleteDuringIteration(t *testing.T) {
 
 	t.Run("delete all", func(t *testing.T) {
 		laot := new(testLAOT)
-		laot.Reset(8)
+		laot.Allocate(8)
 		p := mk(t, laot, "p")
 		for _, name := range []string{"a", "b", "c"} {
 			*p.NewChild(kindNode).Value() = name
@@ -512,7 +512,7 @@ func TestDeleteDuringIteration(t *testing.T) {
 
 	t.Run("early break", func(t *testing.T) {
 		laot := new(testLAOT)
-		laot.Reset(8)
+		laot.Allocate(8)
 		p := mk(t, laot, "p")
 		for _, name := range []string{"a", "b", "c"} {
 			*p.NewChild(kindNode).Value() = name
@@ -533,7 +533,7 @@ func TestDeleteDuringIteration(t *testing.T) {
 func TestSlotRecycling(t *testing.T) {
 	const capacity = 4
 	laot := new(testLAOT)
-	laot.Reset(capacity)
+	laot.Allocate(capacity)
 	for round := 0; round < 3; round++ {
 		var refs []testRef
 		for i := 0; i < capacity; i++ {
@@ -555,10 +555,10 @@ func TestSlotRecycling(t *testing.T) {
 
 // TestSetUpdate covers the two chainable value methods, and in particular that
 // they inherit the null sink: a fluent layer built on top of them must be able to
-// keep chaining through a dead handle without panicking or corrupting anything.
+// keep chaining through a dead ref without panicking or corrupting anything.
 func TestSetUpdate(t *testing.T) {
 	laot := new(testLAOT)
-	laot.Reset(8)
+	laot.Allocate(8)
 
 	// Allocation and initialization chain into one expression.
 	a := laot.New(kindNode).Set("a")
@@ -573,7 +573,7 @@ func TestSetUpdate(t *testing.T) {
 	ck(t, laot)
 
 	// Through a null ref: writes land in the sink and touch nothing live.
-	null := laot.Ref(0)
+	null := laot.At(0)
 	called := false
 	got := null.Set("clobber").Update(func(s *string) { called = true; *s = "clobber2" })
 	if !called {
@@ -583,7 +583,7 @@ func TestSetUpdate(t *testing.T) {
 		t.Error("chaining through a null ref should stay null")
 	}
 
-	// Through a stale ref: the slot is recycled, and the old handle must not reach
+	// Through a stale ref: the slot is recycled, and the old ref must not reach
 	// the thing now living in it.
 	stale, slot := a, a.Idx() // Idx resolves, so grab it while the ref is still live.
 	a.Delete()
@@ -607,7 +607,7 @@ func TestSetUpdate(t *testing.T) {
 // null-sink contract would stop dead one level above this package.
 func TestZeroValueRef(t *testing.T) {
 	laot := new(testLAOT)
-	laot.Reset(4)
+	laot.Allocate(4)
 	live := mk(t, laot, "live")
 
 	var zero testRef // No arena at all.
@@ -659,7 +659,7 @@ func TestZeroValueRef(t *testing.T) {
 // slot order, which is the access pattern a flat array is for.
 func TestAll(t *testing.T) {
 	laot := new(testLAOT)
-	laot.Reset(8)
+	laot.Allocate(8)
 
 	var none []string
 	for r := range laot.All {
@@ -720,7 +720,7 @@ func TestAll(t *testing.T) {
 func TestAllOfKind(t *testing.T) {
 	const kindOther kind = 2
 	laot := new(testLAOT)
-	laot.Reset(8)
+	laot.Allocate(8)
 	*laot.New(kindNode).Value() = "a"
 	*laot.New(kindOther).Value() = "x"
 	*laot.New(kindNode).Value() = "b"
@@ -745,27 +745,22 @@ func TestAllOfKind(t *testing.T) {
 	ck(t, laot)
 }
 
-func TestReset(t *testing.T) {
+func TestAllocate(t *testing.T) {
 	laot := new(testLAOT)
-	laot.Reset(8)
+	laot.Allocate(8)
 	ck(t, laot)
 	if laot.Cap() != 8 || laot.Len() != 0 {
 		t.Fatalf("Cap=%d Len=%d, want 8 and 0", laot.Cap(), laot.Len())
 	}
+	mk(t, laot, "p").NewChild(kindNode).Set("a")
+	hdr, things := laot.hdr, laot.arrthings
 
-	// Reset over a live tree.
-	p := mk(t, laot, "p")
-	for _, name := range []string{"a", "b", "c"} {
-		*p.NewChild(kindNode).Value() = name
-	}
-	ck(t, laot)
-
-	laot.Reset(4)
+	// Allocate over a live tree starts empty, at the new capacity.
+	laot.Allocate(4)
 	ck(t, laot)
 	if laot.Cap() != 4 || laot.Len() != 0 {
-		t.Fatalf("after Reset(4): Cap=%d Len=%d, want 4 and 0", laot.Cap(), laot.Len())
+		t.Fatalf("after Allocate(4): Cap=%d Len=%d, want 4 and 0", laot.Cap(), laot.Len())
 	}
-	// The whole capacity is usable again, so nothing was left behind holding a slot.
 	for i := 0; i < 4; i++ {
 		mk(t, laot, "fresh")
 	}
@@ -773,11 +768,26 @@ func TestReset(t *testing.T) {
 	if !laot.New(kindNode).IsNull() {
 		t.Error("LAOT should be full at its new capacity")
 	}
+
+	// The memory it left is as it was, and can be attached again.
+	if err := laot.Attach(hdr, things); err != nil {
+		t.Fatal(err)
+	}
+	ck(t, laot)
+	if laot.Len() != 2 || *laot.At(1).Value() != "p" {
+		t.Errorf("Allocate changed the memory it left: Len=%d", laot.Len())
+	}
+
+	laot.Allocate(-1) // Holds nothing, but has a sink.
+	ck(t, laot)
+	if laot.Cap() != 0 || !laot.New(kindNode).IsNull() {
+		t.Error("Allocate(-1) should hold nothing")
+	}
 }
 
 func TestClear(t *testing.T) {
 	laot := new(testLAOT)
-	laot.Reset(8)
+	laot.Allocate(8)
 	p := mk(t, laot, "p")
 	for _, name := range []string{"a", "b", "c"} {
 		*p.NewChild(kindNode).Value() = name
@@ -804,103 +814,58 @@ func TestClear(t *testing.T) {
 	ck(t, laot)
 }
 
-// TestHandlesDieOnReuse is the point of the lifecycle design: a reset that zeroed
-// generations would let a handle from the previous life name whatever thing lands
+// TestRefsDieOnReuse is the point of the lifecycle design: a Clear that zeroed
+// generations would let a ref from the previous life name whatever thing lands
 // in its slot next, which is the very ABA the generation counter exists to stop.
-func TestHandlesDieOnReuse(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		reuse func(*testLAOT)
-	}{
-		{"Clear", func(l *testLAOT) { l.Clear() }},
-		{"Reset", func(l *testLAOT) { l.Reset(8) }},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			laot := new(testLAOT)
-			laot.Reset(8)
-			old := []testRef{mk(t, laot, "old0"), mk(t, laot, "old1"), mk(t, laot, "old2")}
-			old[0].AdoptChild(old[1])
-			old[1].AdoptChild(old[2])
-			ck(t, laot)
-
-			tc.reuse(laot)
-			ck(t, laot)
-
-			// The same slots are handed straight back out, which is exactly when a
-			// stale handle would alias a live thing.
-			fresh := []testRef{mk(t, laot, "new0"), mk(t, laot, "new1"), mk(t, laot, "new2")}
-			ck(t, laot)
-			for i, ref := range fresh {
-				if got := ref.Idx(); got != thingidx(i+1) {
-					t.Fatalf("fresh[%d] landed in slot %d, want %d; the test is not exercising reuse", i, got, i+1)
-				}
-			}
-
-			for i, ref := range old {
-				if ref.IsValid() {
-					t.Errorf("old[%d] survived the reuse", i)
-				}
-				// Every stale handle resolves to the one null sink, so reads and
-				// writes through them land there and see each other's garbage. What
-				// must never happen is a stale handle reaching the live thing that
-				// now occupies its old slot.
-				if v := *ref.Value(); v == *fresh[i].Value() {
-					t.Errorf("old[%d] reads %q: a stale handle is aliasing the live thing in its old slot", i, v)
-				}
-				*ref.Value() = "clobber"
-				if !ref.Parent().IsNull() || !ref.FirstChild().IsNull() {
-					t.Errorf("old[%d] still navigates the tree it used to be in", i)
-				}
-				ref.Delete() // Must not free a live slot.
-			}
-			ck(t, laot)
-
-			for i, ref := range fresh {
-				want := "new" + string(rune('0'+i))
-				if !ref.IsValid() || *ref.Value() != want {
-					t.Errorf("fresh[%d] = %q (valid=%v), want %q: stale handles corrupted it", i, *ref.Value(), ref.IsValid(), want)
-				}
-			}
-			if laot.Len() != 3 {
-				t.Errorf("Len=%d, want 3", laot.Len())
-			}
-		})
-	}
-}
-
-// TestResetShrinkGrow covers the case that a naive "clear only what the new length
-// covers" reset gets wrong: shrinking below the high water mark and later growing
-// back must not re-expose the slots in between.
-func TestResetShrinkGrow(t *testing.T) {
+func TestRefsDieOnReuse(t *testing.T) {
 	laot := new(testLAOT)
-	laot.Reset(64)
-	var old []testRef
-	for i := 0; i < 40; i++ {
-		old = append(old, mk(t, laot, "old"))
-	}
+	laot.Allocate(8)
+	old := []testRef{mk(t, laot, "old0"), mk(t, laot, "old1"), mk(t, laot, "old2")}
+	old[0].AdoptChild(old[1])
+	old[1].AdoptChild(old[2])
 	ck(t, laot)
 
-	laot.Reset(2) // Well below the high water mark of 40.
+	laot.Clear()
 	ck(t, laot)
-	if laot.Cap() != 2 {
-		t.Fatalf("Cap=%d, want 2", laot.Cap())
-	}
 
-	laot.Reset(64) // Grow back over the slots that were just dropped.
+	// The same slots are handed straight back out, which is exactly when a
+	// stale ref would alias a live thing.
+	fresh := []testRef{mk(t, laot, "new0"), mk(t, laot, "new1"), mk(t, laot, "new2")}
 	ck(t, laot)
-	if laot.Len() != 0 {
-		t.Errorf("Len=%d after growing back, want 0: a thing from the first life was resurrected", laot.Len())
-	}
-	for i, ref := range old {
-		if ref.IsValid() {
-			t.Fatalf("old[%d] came back to life across a shrink and a grow", i)
+	for i, ref := range fresh {
+		if got := ref.Idx(); got != thingidx(i+1) {
+			t.Fatalf("fresh[%d] landed in slot %d, want %d; the test is not exercising reuse", i, got, i+1)
 		}
 	}
-	// The full capacity is genuinely free.
-	for i := 0; i < 64; i++ {
-		mk(t, laot, "fresh")
+
+	for i, ref := range old {
+		if ref.IsValid() {
+			t.Errorf("old[%d] survived Clear", i)
+		}
+		// Every stale ref resolves to the one null sink, so reads and
+		// writes through them land there and see each other's garbage. What
+		// must never happen is a stale ref reaching the live thing that
+		// now occupies its old slot.
+		if v := *ref.Value(); v == *fresh[i].Value() {
+			t.Errorf("old[%d] reads %q: a stale ref is aliasing the live thing in its old slot", i, v)
+		}
+		*ref.Value() = "clobber"
+		if !ref.Parent().IsNull() || !ref.FirstChild().IsNull() {
+			t.Errorf("old[%d] still navigates the tree it used to be in", i)
+		}
+		ref.Delete() // Must not free a live slot.
 	}
 	ck(t, laot)
+
+	for i, ref := range fresh {
+		want := "new" + string(rune('0'+i))
+		if !ref.IsValid() || *ref.Value() != want {
+			t.Errorf("fresh[%d] = %q (valid=%v), want %q: stale refs corrupted it", i, *ref.Value(), ref.IsValid(), want)
+		}
+	}
+	if laot.Len() != 3 {
+		t.Errorf("Len=%d, want 3", laot.Len())
+	}
 }
 
 func TestZeroValueLAOT(t *testing.T) {
@@ -913,10 +878,10 @@ func TestZeroValueLAOT(t *testing.T) {
 	if !laot.New(kindNode).IsNull() {
 		t.Error("New on a zero LAOT should return the null ref")
 	}
-	if !laot.Ref(0).IsNull() || !laot.Ref(1).IsNull() {
+	if !laot.At(0).IsNull() || !laot.At(1).IsNull() {
 		t.Error("every ref from a zero LAOT should be null")
 	}
-	// Clear on a zero LAOT is legal and leaves it usable-but-empty.
+	// Clear on a zero LAOT is legal and does nothing.
 	laot.Clear()
 	ck(t, &laot)
 	if laot.Cap() != 0 {
@@ -930,12 +895,12 @@ func FuzzLAOT(f *testing.F) {
 	f.Fuzz(func(t *testing.T, ops []byte) {
 		const capacity = 16
 		laot := new(testLAOT)
-		laot.Reset(capacity)
+		laot.Allocate(capacity)
 		var live []testRef // May contain stale refs; that is the point.
 
 		pick := func(b byte) testRef {
 			if len(live) == 0 {
-				return laot.Ref(0)
+				return laot.At(0)
 			}
 			return live[int(b)%len(live)]
 		}
@@ -968,14 +933,14 @@ func FuzzLAOT(f *testing.F) {
 				// into the operations above. That is the point.
 				laot.Clear()
 			case 9:
-				laot.Reset(int(y) % 24) // Shrinks and grows, re-exposing old slots.
+				laot.Allocate(int(y) % 24) // Refs in live may now name new things. Still no op may break the structure.
 			}
 			// The structure must be valid after every single operation, however
 			// degenerate the arguments were.
 			if err := laot.Check(); err != nil {
 				t.Fatalf("op %d (%d,%d) broke an invariant: %v", op%10, x, y, err)
 			}
-			// Walking from any handle, live or stale, must terminate.
+			// Walking from any ref, live or stale, must terminate.
 			for _, ref := range live {
 				for range ref.AllChildren {
 				}
